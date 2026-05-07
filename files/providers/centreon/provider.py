@@ -1,19 +1,21 @@
 """Centreon implementation of the product-independent Livestatus contract."""
 from livestatus.contracts import ExternalCommand, QuerySpec
-from livestatus.errors import QueryError
 
+from .commands import EngineCommands
 from .events import event_token
 from .mapping import CentreonSnapshot
 from .repository import Repository
 
 
 class CentreonProvider:
-    def __init__(self, repository: Repository):
+    def __init__(self, repository: Repository, commands: EngineCommands | None = None):
         self.repository = repository
+        self.commands = commands if commands is not None else EngineCommands(repository, {}, False)
 
     @classmethod
     def from_environment(cls):
-        return cls(Repository.from_environment())
+        repository = Repository.from_environment()
+        return cls(repository, EngineCommands.from_environment(repository))
 
     def snapshot(self) -> CentreonSnapshot:
         return self.repository.snapshot()
@@ -31,4 +33,4 @@ class CentreonProvider:
         return event_token(snapshot, trigger, self.repository)
 
     def command(self, command: ExternalCommand) -> None:
-        raise QueryError('External commands are disabled')
+        self.commands.submit(command)

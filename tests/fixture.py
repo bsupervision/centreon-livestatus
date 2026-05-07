@@ -80,5 +80,5 @@ class FixtureRepository:
 
 
 class Fixture(CentreonProvider):
-    def __init__(self):
-        super().__init__(FixtureRepository())
+    def __init__(self, commands=None):
+        super().__init__(FixtureRepository(), commands)
