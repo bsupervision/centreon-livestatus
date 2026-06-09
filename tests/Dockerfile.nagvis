@@ -1,0 +1,10 @@
+FROM debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251
+ARG NAGVIS_VERSION=1.10.6
+ARG NAGVIS_SHA256=21218c27662442432ba0a7fc701a051025639c9b9f6682e424b548d0dbc88c55
+RUN apt-get update && apt-get install -y --no-install-recommends php-cli php-mbstring curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL "https://github.com/NagVis/nagvis/releases/download/nagvis-${NAGVIS_VERSION}/nagvis-${NAGVIS_VERSION}.tar.gz" -o /tmp/nagvis.tar.gz \
+    && echo "${NAGVIS_SHA256}  /tmp/nagvis.tar.gz" | sha256sum -c - \
+    && mkdir /opt/nagvis && tar -xzf /tmp/nagvis.tar.gz -C /opt/nagvis --strip-components=1 \
+    && rm /tmp/nagvis.tar.gz
+ENTRYPOINT ["php"]
