@@ -1,4 +1,5 @@
 """Preserve a local CA; renew the bridge certificate when fewer than 30 days remain."""
+import argparse
 import os
 import ipaddress
 import pathlib
@@ -10,7 +11,12 @@ from settings import read_env
 
 root = pathlib.Path(__file__).resolve().parents[1]
 values = read_env(root / '.env') if (root / '.env').exists() else {}
-hostname = values.get('LIVESTATUS_TLS_SERVER_NAME', 'centreon-livestatus')
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--directory', type=pathlib.Path, default=root / '.state/tls')
+parser.add_argument('--hostname', default=values.get('LIVESTATUS_TLS_SERVER_NAME', 'centreon-livestatus'))
+parser.add_argument('--group-readable', action='store_true', help='Use service-group permissions for a native installation')
+args = parser.parse_args()
+hostname = args.hostname
 try:
     ipaddress.ip_address(hostname)
     identity, verify_option = 'IP:' + hostname, '-verify_ip'
@@ -18,9 +24,9 @@ except ValueError:
     if not re.fullmatch(r'[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?', hostname):
         raise SystemExit('Invalid LIVESTATUS_TLS_SERVER_NAME')
     identity, verify_option = 'DNS:' + hostname, '-verify_hostname'
-directory = root / '.state/tls'
+directory = args.directory
 directory.mkdir(parents=True, exist_ok=True)
-os.chmod(directory, 0o700)
+os.chmod(directory, 0o750 if args.group_readable else 0o700)
 
 def openssl(*arguments):
     subprocess.run(['openssl', *map(str, arguments)], check=True, capture_output=True)
@@ -60,9 +66,9 @@ if changed or not valid:
                 '-days', '825', '-sha256', '-extfile', extensions, '-out', certificate)
     changed = True
 os.chmod(ca_key, 0o600)
-# The container's unprivileged user reads a bind-mounted key. The parent is
-# private on the host; only the individual files are mounted in the container.
-os.chmod(key, 0o644)
+# Native installations use the service group. Containers receive an individual
+# readable key mount from an otherwise private host directory.
+os.chmod(key, 0o640 if args.group_readable else 0o644)
 os.chmod(ca, 0o644)
 os.chmod(certificate, 0o644)
 print('Certificates updated' if changed else 'Certificates unchanged')

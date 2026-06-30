@@ -121,4 +121,6 @@ def configured_server(provider):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(os.environ['LIVESTATUS_TLS_CERT'], os.environ['LIVESTATUS_TLS_KEY'])
-    return Server(('0.0.0.0', 6557), provider, tls=context)
+    address = os.getenv('LIVESTATUS_BIND_ADDRESS', '0.0.0.0')
+    port = int(os.getenv('LIVESTATUS_PORT', '6557'))
+    return Server((address, port), provider, tls=context)

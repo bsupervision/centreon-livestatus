@@ -7,12 +7,26 @@ import ssl
 
 def connect(timeout=30):
     path = os.getenv('LIVESTATUS_SOCKET')
-    sock = socket.socket(socket.AF_UNIX if path else socket.AF_INET, socket.SOCK_STREAM)
-    if not path and os.getenv('LIVESTATUS_TLS_CERT'):
-        context = ssl.create_default_context(cafile=os.environ['LIVESTATUS_TLS_CA'])
-        sock = context.wrap_socket(sock, server_hostname=os.getenv('LIVESTATUS_TLS_SERVER_NAME', 'localhost'))
-    sock.settimeout(timeout)
-    sock.connect(path if path else ('127.0.0.1', 6557))
+    if path:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+        try:
+            sock.connect(path)
+        except OSError:
+            sock.close()
+            raise
+        return sock
+    host = os.getenv('LIVESTATUS_BIND_ADDRESS', '127.0.0.1')
+    if host == '0.0.0.0':
+        host = '127.0.0.1'
+    sock = socket.create_connection((host, int(os.getenv('LIVESTATUS_PORT', '6557'))), timeout)
+    try:
+        if os.getenv('LIVESTATUS_TLS_CERT'):
+            context = ssl.create_default_context(cafile=os.environ['LIVESTATUS_TLS_CA'])
+            sock = context.wrap_socket(sock, server_hostname=os.getenv('LIVESTATUS_TLS_SERVER_NAME', 'localhost'))
+    except Exception:
+        sock.close()
+        raise
     return sock
 
 
