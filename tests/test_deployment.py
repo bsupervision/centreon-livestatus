@@ -33,9 +33,18 @@ class DeploymentTests(unittest.TestCase):
                          {'/run/tls/ca.crt', '/run/tls/server.crt', '/run/tls/server.key'})
         self.assertEqual(service['environment']['CENTREON_COMMANDS_ENABLED'], '0')
         self.assertEqual(service['environment']['CENTREON_AUTH_ENABLED'], '0')
+        self.assertEqual(service['environment']['CENTREON_INTERVAL_LENGTH'], '60')
         self.assertNotIn('CENTREON_ENGINE_CONFIG', service['environment'])
         self.assertEqual(json.loads(service['environment']['CENTREON_COMMAND_PIPES']), {})
         self.assertEqual(service['ports'][0]['host_ip'], '127.0.0.1')
+
+    @unittest.skipUnless(shutil.which('docker'), 'Docker Compose is required')
+    def test_lab_matches_five_second_engine_units(self):
+        config = self.compose(['compose.yml', 'compose.lab.yml'])
+        service = config['services']['centreon-livestatus']
+        self.assertEqual(service['environment']['CENTREON_INTERVAL_LENGTH'], '5')
+        self.assertEqual(service['environment']['CENTREON_CACHE_TTL'], '1')
+        self.assertFalse(service.get('ports'))
 
     @unittest.skipUnless(shutil.which('docker'), 'Docker Compose is required')
     def test_metadata_and_command_mounts_are_independent(self):

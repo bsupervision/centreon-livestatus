@@ -7,12 +7,13 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from fixture import Fixture
+from fixture import Fixture, sample
 from livestatus.errors import QueryError, SourceError
 from livestatus.lql import Query
 from livestatus.service import query
 from providers.centreon.configuration import objects
 from providers.centreon.repository import Repository
+from providers.centreon.mapping import CentreonSnapshot
 
 
 class QueryTests(unittest.TestCase):
@@ -115,6 +116,27 @@ class QueryTests(unittest.TestCase):
 
 
 class ProviderTests(unittest.TestCase):
+    def test_five_second_engine_intervals_use_minutes_in_livestatus(self):
+        raw, schema, config = sample()
+        raw['hosts'][0].update(check_interval=12, retry_interval=6, notification_interval=24,
+                               first_notification_delay=3)
+        snapshot = CentreonSnapshot(raw, schema, config, now=1000, interval_length=5)
+        host, service = snapshot.tables['hosts'][0], snapshot.tables['services'][0]
+        self.assertEqual([host[key] for key in ('check_interval', 'retry_interval',
+                                               'notification_interval', 'first_notification_delay')],
+                         [1.0, 0.5, 2.0, 0.25])
+        self.assertAlmostEqual(host['staleness'], 10 / 60)
+        self.assertAlmostEqual(service['check_interval'], 5 / 60)
+        self.assertEqual(service['staleness'], 2.0)
+        self.assertEqual(raw['hosts'][0]['check_interval'], 12)
+
+    def test_engine_interval_environment_and_invalid_values(self):
+        with patch.dict('os.environ', {'CENTREON_DB_PASSWORD': 'test', 'CENTREON_INTERVAL_LENGTH': '5'}):
+            self.assertEqual(Repository.from_environment().interval_length, 5)
+        for interval in (0, -5):
+            with self.subTest(interval=interval), self.assertRaises(ValueError):
+                Repository('db', 'reader', 'test', interval_length=interval)
+
     def test_inheritance_and_nested_contactgroups(self):
         with tempfile.TemporaryDirectory() as directory:
             pathlib.Path(directory,'objects.cfg').write_text('define host {\nname base\nregister 0\ncontacts monitor\n}\n'

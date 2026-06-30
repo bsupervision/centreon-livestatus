@@ -72,9 +72,10 @@ def counts(row, hosts, services):
 
 
 class CentreonSnapshot:
-    def __init__(self, raw, schema, config=None, now=None, auth_enabled=False):
+    def __init__(self, raw, schema, config=None, now=None, auth_enabled=False, interval_length=60):
         self.raw, self.schema, self.config = raw, schema, config or {}
         self.auth_enabled = auth_enabled
+        self.interval_length = interval_length
         self.now = time.time() if now is None else now
         for table, required in REQUIRED.items():
             if not required <= set(schema[table]):
@@ -115,6 +116,10 @@ class CentreonSnapshot:
         output = (item.get('output') or '').split('\n', 1)
         row['plugin_output'] = output[0]
         row['long_plugin_output'] = output[1].rstrip('\n') if len(output) > 1 else ''
+        # Broker stores Engine time units; Livestatus exposes these intervals in minutes.
+        for key in ('check_interval', 'retry_interval', 'notification_interval', 'first_notification_delay'):
+            if key in row:
+                row[key] = float(row[key] or 0) * self.interval_length / 60
         interval = float(row.get('check_interval') or 0) * 60
         row['staleness'] = max(0, (self.now - row['last_check']) / interval) if interval and row['has_been_checked'] else 0.0
         self.prototypes[table] = prototype

@@ -29,6 +29,7 @@ The playbook installs code and a virtualenv under `/opt/centreon-livestatus`, th
 | `LIVESTATUS_TLS_SERVER_NAME` | Hostname/IP NagVis uses, included in the certificate |
 | `LIVESTATUS_TLS_CERT`, `LIVESTATUS_TLS_KEY`, `LIVESTATUS_TLS_CA` | Native TLS paths from `.env.native.example` |
 | `CENTREON_CACHE_TTL`, `CENTREON_HISTORY_MAX_ROWS` | Cache seconds and history row limit; keep the defaults initially |
+| `CENTREON_INTERVAL_LENGTH` | Engine time unit in seconds, matching Centreon's Interval Length setting; default `60`, local fast demo `5` |
 
 `COMPOSE_FILE`, Docker network/volume variables and container mount paths do not apply to native deployment.
 

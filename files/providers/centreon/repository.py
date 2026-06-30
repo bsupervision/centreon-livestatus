@@ -24,12 +24,16 @@ HISTORY = ('logs',)
 
 class Repository:
     def __init__(self, host, user, password, port=3306, ttl=5,
-                 engine_dir='', storage='centreon_storage', config='centreon', auth_enabled=False):
+                 engine_dir='', storage='centreon_storage', config='centreon', auth_enabled=False,
+                 interval_length=60):
+        if type(interval_length) is not int or interval_length <= 0:
+            raise ValueError('CENTREON_INTERVAL_LENGTH must be a positive number of seconds')
         self.options = dict(host=host, user=user, password=password, port=port,
                             charset='utf8mb4', connect_timeout=5, read_timeout=15,
                             write_timeout=5, autocommit=False)
         self.ttl, self.engine_dir, self.storage, self.config = ttl, engine_dir, storage, config
         self.auth_enabled = auth_enabled
+        self.interval_length = interval_length
         self.lock, self.cached, self.expires = threading.Lock(), None, 0
         self.command_generation = 0
         for name in (storage, config):
@@ -46,6 +50,7 @@ class Repository:
                    engine_dir=os.getenv('CENTREON_ENGINE_CONFIG', ''),
                    storage=os.getenv('CENTREON_STORAGE_DB', 'centreon_storage'),
                    config=os.getenv('CENTREON_CONFIG_DB', 'centreon'),
+                   interval_length=int(os.getenv('CENTREON_INTERVAL_LENGTH', '60')),
                    auth_enabled=os.getenv('CENTREON_AUTH_ENABLED', '0') == '1')
 
     def invalidate(self):
@@ -91,7 +96,8 @@ class Repository:
                 finally:
                     connection.close()
                 config = objects(self.engine_dir) if self.engine_dir else None
-                snapshot = CentreonSnapshot(raw, schema, config, auth_enabled=self.auth_enabled)
+                snapshot = CentreonSnapshot(raw, schema, config, auth_enabled=self.auth_enabled,
+                                            interval_length=self.interval_length)
             except Exception as error:
                 logging.warning('Database snapshot failed (%s)', type(error).__name__)
                 raise SourceError('Centreon database/config unavailable or incompatible') from error
