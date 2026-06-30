@@ -1,0 +1,180 @@
+---
+- name: Deploy the native Centreon Livestatus service
+  hosts: all
+  become: true
+  gather_facts: false
+  vars:
+    project_dir: "{{ playbook_dir | dirname }}"
+    bridge_env_file: "{{ project_dir }}/.env.native"
+    bridge_user: centreon-livestatus
+    bridge_python: /usr/bin/python3
+    bridge_install_dir: /opt/centreon-livestatus
+    bridge_config_dir: /etc/centreon-livestatus
+    bridge_supplementary_groups: []
+    bridge_write_paths: []
+  pre_tasks:
+    - name: Read the deployment environment on the controller
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", "{{ project_dir }}/scripts/settings.py", "{{ bridge_env_file }}"]
+      delegate_to: localhost
+      become: false
+      register: environment_file
+      changed_when: false
+      no_log: true
+    - name: Store the service environment
+      ansible.builtin.set_fact:
+        bridge_environment: "{{ environment_file.stdout | from_json }}"
+      no_log: true
+    - name: Validate SQL credentials and native TLS paths
+      ansible.builtin.assert:
+        that:
+          - bridge_environment.CENTREON_DB_HOST | default('') | length > 0
+          - bridge_environment.CENTREON_DB_USER | default('') | length > 0
+          - bridge_environment.CENTREON_DB_PASSWORD | default('') | length > 0
+          - bridge_environment.LIVESTATUS_TLS_SERVER_NAME | default('') | length > 0
+          - bridge_environment.LIVESTATUS_TLS_CERT == bridge_config_dir + '/tls/server.crt'
+          - bridge_environment.LIVESTATUS_TLS_KEY == bridge_config_dir + '/tls/server.key'
+          - bridge_environment.LIVESTATUS_TLS_CA == bridge_config_dir + '/tls/ca.crt'
+          - bridge_environment.LIVESTATUS_PORT | int > 1023
+          - bridge_environment.LIVESTATUS_PORT | int < 65536
+        fail_msg: Fill in .env.native using .env.native.example and the chosen configuration directory.
+      no_log: true
+    - name: Check Python and venv availability
+      ansible.builtin.command:
+        argv: ["{{ bridge_python }}", -c, 'import sys, venv; assert sys.version_info >= (3, 11), "Python 3.11+ is required"']
+      changed_when: false
+    - name: Check OpenSSL availability
+      ansible.builtin.command:
+        argv: [openssl, version]
+      changed_when: false
+    - name: Find Python sources on the controller
+      ansible.builtin.find:
+        paths: "{{ project_dir }}/files"
+        patterns: '*.py'
+        recurse: true
+      delegate_to: localhost
+      become: false
+      register: bridge_sources
+  tasks:
+    - name: Create the service group
+      ansible.builtin.group:
+        name: "{{ bridge_user }}"
+        system: true
+    - name: Create the unprivileged service account
+      ansible.builtin.user:
+        name: "{{ bridge_user }}"
+        group: "{{ bridge_user }}"
+        system: true
+        create_home: false
+        shell: /bin/false
+    - name: Create installation and configuration directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: "{{ bridge_user }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: "{{ bridge_install_dir }}", mode: '0755'}
+        - {path: "{{ bridge_install_dir }}/scripts", mode: '0755'}
+        - {path: "{{ bridge_config_dir }}", mode: '0750'}
+        - {path: "{{ bridge_config_dir }}/tls", mode: '0750'}
+    - name: Create Python package directories
+      ansible.builtin.file:
+        path: "{{ bridge_install_dir }}/files/{{ item | relpath(project_dir + '/files') }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop: "{{ bridge_sources.files | map(attribute='path') | map('dirname') | unique | list }}"
+    - name: Install bridge sources without local bytecode
+      ansible.builtin.copy:
+        src: "{{ item.path }}"
+        dest: "{{ bridge_install_dir }}/files/{{ item.path | relpath(project_dir + '/files') }}"
+        owner: root
+        group: root
+        mode: '0644'
+      loop: "{{ bridge_sources.files }}"
+      loop_control:
+        label: "{{ item.path | relpath(project_dir) }}"
+      notify: Restart bridge
+    - name: Install requirements and certificate tooling
+      ansible.builtin.copy:
+        src: "{{ project_dir }}/{{ item }}"
+        dest: "{{ bridge_install_dir }}/{{ item }}"
+        owner: root
+        group: root
+        mode: '0644'
+      loop: [requirements.txt, scripts/certificates.py, scripts/settings.py]
+      notify: Restart bridge
+    - name: Create the Python virtual environment
+      ansible.builtin.command:
+        argv: ["{{ bridge_python }}", -m, venv, "{{ bridge_install_dir }}/venv"]
+        creates: "{{ bridge_install_dir }}/venv/bin/python"
+    - name: Install Python dependencies
+      ansible.builtin.command:
+        argv: ["{{ bridge_install_dir }}/venv/bin/python", -m, pip, install, --disable-pip-version-check, -r, "{{ bridge_install_dir }}/requirements.txt"]
+      register: pip_result
+      changed_when: "'Successfully installed' in pip_result.stdout"
+      notify: Restart bridge
+    - name: Install the private service environment
+      ansible.builtin.template:
+        src: templates/bridge.env.j2
+        dest: "{{ bridge_config_dir }}/bridge.env"
+        owner: root
+        group: "{{ bridge_user }}"
+        mode: '0640'
+      no_log: true
+      notify: Restart bridge
+    - name: Provision or renew the native TLS certificate
+      ansible.builtin.command:
+        argv:
+          - "{{ bridge_install_dir }}/venv/bin/python"
+          - "{{ bridge_install_dir }}/scripts/certificates.py"
+          - --directory
+          - "{{ bridge_config_dir }}/tls"
+          - --hostname
+          - "{{ bridge_environment.LIVESTATUS_TLS_SERVER_NAME }}"
+          - --group-readable
+      register: certificate_result
+      changed_when: "'Certificates updated' in certificate_result.stdout"
+      notify: Restart bridge
+    - name: Grant the service group access to the TLS files
+      ansible.builtin.file:
+        path: "{{ bridge_config_dir }}/tls/{{ item }}"
+        owner: root
+        group: "{{ bridge_user }}"
+      loop: [server.crt, server.key, ca.crt]
+      notify: Restart bridge
+    - name: Install the systemd service
+      ansible.builtin.template:
+        src: templates/centreon-livestatus.service.j2
+        dest: /etc/systemd/system/centreon-livestatus.service
+        owner: root
+        group: root
+        mode: '0644'
+      notify: Restart bridge
+    - name: Enable and start the bridge
+      ansible.builtin.systemd_service:
+        name: centreon-livestatus
+        daemon_reload: true
+        enabled: true
+        state: started
+    - name: Apply pending service changes before checking health
+      ansible.builtin.meta: flush_handlers
+    - name: Verify Centreon liveness through the native TLS listener
+      ansible.builtin.command:
+        argv: ["{{ bridge_install_dir }}/venv/bin/python", "{{ bridge_install_dir }}/files/bridge.py", --healthcheck]
+      environment: "{{ bridge_environment }}"
+      register: bridge_health
+      until: bridge_health.rc == 0
+      retries: 10
+      delay: 3
+      changed_when: false
+      no_log: true
+  handlers:
+    - name: Restart bridge
+      ansible.builtin.systemd_service:
+        name: centreon-livestatus
+        daemon_reload: true
+        state: restarted

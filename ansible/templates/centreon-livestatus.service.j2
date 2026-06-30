@@ -1,0 +1,33 @@
+[Unit]
+Description=Centreon Livestatus bridge
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User={{ bridge_user }}
+Group={{ bridge_user }}
+{% if bridge_supplementary_groups %}
+SupplementaryGroups={{ bridge_supplementary_groups | join(' ') }}
+{% endif %}
+WorkingDirectory={{ bridge_install_dir }}
+EnvironmentFile={{ bridge_config_dir }}/bridge.env
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ExecStart={{ bridge_install_dir }}/venv/bin/python {{ bridge_install_dir }}/files/bridge.py
+Restart=on-failure
+RestartSec=3
+RuntimeDirectory=centreon-livestatus
+RuntimeDirectoryMode=0750
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+{% if bridge_write_paths %}
+ReadWritePaths={{ bridge_write_paths | join(' ') }}
+{% endif %}
+
+[Install]
+WantedBy=multi-user.target

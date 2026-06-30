@@ -2,28 +2,52 @@
 
 Centreon SQL → Python bridge → stock NagVis `mklivestatus` backend.
 
-Tested with Centreon 24.10.12 and NagVis 1.10.6. No application patches or Centreon API credentials. The default reads states, groups, topology, custom variables, comments, downtime and retained history through SQL. Commands and contact-based filtering are disabled; Engine files are not required.
+Tested with Centreon 24.10.12 and NagVis 1.10.6. No application patches or Centreon API credentials. Default monitoring reads states, groups, topology, custom variables, comments, downtime and history through SQL. Commands and contact-based filtering are disabled; Engine files are not required.
 
-## Deploy
+## Native deployment
 
-Requires Docker Compose, Python 3, Ansible and OpenSSL on the bridge host. Optional Compose overlays use `!override`/`!reset` tags and need a Compose version supporting them. Centreon and NagVis can run elsewhere.
-
-1. Create a dedicated MariaDB account restricted to the bridge's source address. Have the DBA apply the SELECT grants generated below. The bridge never needs database administration credentials.
-2. Copy `.env.example` to `.env`; set the existing SQL credentials and database names. For remote NagVis, set `LIVESTATUS_BIND_ADDRESS` to the bridge host's private interface address and `LIVESTATUS_TLS_SERVER_NAME` to the hostname/IP NagVis will use. The default port binds to loopback.
-3. Deploy:
+On the bridge host: Linux with systemd, Python 3.11+ with venv/pip support, and OpenSSL. On your workstation: Ansible and SSH/sudo access to that host. The playbook uses sudo to install the service; the running bridge uses a dedicated unprivileged account.
 
 ```bash
+cp .env.native.example .env.native
+# Fill in SQL credentials, listener address and certificate hostname.
 python3 scripts/grants.py --host BRIDGE_SOURCE_IP > grants.sql
-ansible-playbook -i localhost, ansible/deploy.yml
+# Have the DBA create the account and apply grants.sql first.
+ansible-playbook -i 'bridge.example.net,' -u deploy ansible/native.yml
 ```
 
-`grants.sql` contains no password or account creation. Pass `--user`, `--storage` and `--config` when using nondefault names. Allow bridge → MariaDB on 3306 and NagVis → bridge on 6557 (or your configured ports). Restrict the Livestatus listener to trusted NagVis clients; TLS verifies the server, not client identities.
+Add `-K` if sudo requires a password. For a local installation, use `-i localhost, -c local`. If the default Python is older than 3.11, install a supported interpreter and pass `-e bridge_python=/usr/bin/python3.11`.
 
-The playbook validates credentials, builds the image, maintains TLS and starts/checks only the bridge. It creates no database accounts unless the explicit local-lab option is selected. No existing Docker network or Engine volume is needed.
+The playbook installs code and a virtualenv under `/opt/centreon-livestatus`, the private environment at `/etc/centreon-livestatus/bridge.env`, TLS files under `/etc/centreon-livestatus/tls`, and the `centreon-livestatus` systemd service. It enables the service on boot, restarts it when configuration/code changes, and checks the TLS listener against live Centreon data. Rerunning also renews a server certificate with fewer than 30 days remaining, preserving the CA.
+
+| Native variable | Meaning |
+|---|---|
+| `CENTREON_DB_HOST`, `CENTREON_DB_PORT` | MariaDB endpoint, reachable from the bridge |
+| `CENTREON_DB_USER`, `CENTREON_DB_PASSWORD` | Existing SELECT-only account |
+| `CENTREON_STORAGE_DB`, `CENTREON_CONFIG_DB` | Database names; defaults `centreon_storage` and `centreon` |
+| `LIVESTATUS_BIND_ADDRESS`, `LIVESTATUS_PORT` | Local IPv4 listener; use the host's private address for remote NagVis |
+| `LIVESTATUS_TLS_SERVER_NAME` | Hostname/IP NagVis uses, included in the certificate |
+| `LIVESTATUS_TLS_CERT`, `LIVESTATUS_TLS_KEY`, `LIVESTATUS_TLS_CA` | Native TLS paths from `.env.native.example` |
+| `CENTREON_CACHE_TTL`, `CENTREON_HISTORY_MAX_ROWS` | Cache seconds and history row limit; keep the defaults initially |
+
+`COMPOSE_FILE`, Docker network/volume variables and container mount paths do not apply to native deployment.
+
+```bash
+sudo systemctl status centreon-livestatus
+sudo journalctl -u centreon-livestatus -n 50
+```
+
+Edit `.env.native` and rerun Ansible for configuration changes. For manual deployments, `files/bridge.py` also runs directly in a virtualenv with the same exported environment.
+
+## Database and network access
+
+Create a dedicated MariaDB account restricted to the bridge's source address. `scripts/grants.py` prints only the required SELECT grants, with no password or account creation. Pass `--user`, `--storage` and `--config` for nondefault names. The bridge never receives database administration credentials.
+
+Allow bridge → MariaDB on TCP 3306 and NagVis → bridge on TCP 6557, or your configured ports. Restrict the listener to trusted NagVis clients; TLS verifies the server, not client identities.
 
 ## Connect NagVis
 
-Copy `.state/tls/ca.crt` to the NagVis host, then configure its normal backend:
+Copy `/etc/centreon-livestatus/tls/ca.crt` to the NagVis host, then configure its normal backend:
 
 ```ini
 [backend_centreon]
@@ -34,65 +58,36 @@ verify_tls_ca_path="/etc/nagvis/bridge-ca.crt"
 timeout=30
 ```
 
-Use the hostname matching `LIVESTATUS_TLS_SERVER_NAME`, select this backend for your maps and keep NagVis's existing user/map permissions. No NagVis rebuild or redeployment is needed. Certificate renewal preserves the CA; CA replacement requires updating NagVis's trust file.
+The hostname must match `LIVESTATUS_TLS_SERVER_NAME`. Select this backend for your maps and keep NagVis's existing user/map permissions. No NagVis rebuild is needed. Certificate renewal preserves the CA; CA replacement requires updating NagVis's trust file.
 
-## Optional features
+## Optional native features
 
-| Feature | Enable | Additional access |
+| Feature | Configuration | Additional access |
 |---|---|---|
 | Centreon `AuthUser` filtering | `CENTREON_AUTH_ENABLED=1`; apply grants generated with `--auth` | SELECT on ACL tables and six contact columns |
-| Engine metadata: contacts/groups, command/time-period definitions, macro fallback | Append `:compose.metadata.yml` to `COMPOSE_FILE`; set `CENTREON_ENGINE_DIRECTORY` | Read generated Engine configuration |
-| Acknowledgments, downtime and other external commands | Configure the command mount below; set `CENTREON_COMMANDS_ENABLED=1` | Write the appropriate Engine FIFO |
+| Engine metadata: contacts/groups, command/time-period definitions, macro fallback | `CENTREON_ENGINE_CONFIG=/etc/centreon-engine` | Read generated Engine configuration |
+| Acknowledgments, downtime and other commands | `CENTREON_COMMANDS_ENABLED=1` and `CENTREON_COMMAND_PIPES='{"1":"/var/lib/centreon-engine/rw/centengine.cmd"}'` | Write the local poller's FIFO |
 
-These switches are independent. SQL ACLs do not need Engine files. Monitoring-contact filtering additionally needs Engine metadata. When filtering is disabled, requests carrying `AuthUser` fail explicitly. Metadata tables are absent from `GET columns` until enabled; direct requests for them fail. An explicitly configured metadata directory must exist and be readable by UID 65534; set `CENTREON_ENGINE_GID` if group access is required.
+These features are independent. For filesystem permissions, pass the Engine group through the Ansible variable `bridge_supplementary_groups`, e.g. `-e '{"bridge_supplementary_groups":["centreon-engine"]}'`. For commands, also set `bridge_write_paths` to the FIFO directories allowed by the systemd sandbox. Use the actual group, paths and poller IDs. Keeping `CENTREON_COMMANDS_ENABLED=0` rejects commands before any FIFO access.
 
-For command support, append `:compose.commands.yml` to `COMPOSE_FILE` and configure:
+SQL ACLs do not need Engine files. Monitoring-contact filtering additionally needs Engine metadata. Disabled authorization rejects `AuthUser` requests. Metadata tables are absent from `GET columns` until enabled; direct requests for them fail. An explicitly configured metadata directory must exist and be readable.
 
-```dotenv
-CENTREON_COMMAND_DIRECTORY=/var/lib/centreon-engine/rw
-CENTREON_ENGINE_GID=996
-CENTREON_COMMAND_PIPES='{"1":"/run/centreon-engine/centengine.cmd"}'
-CENTREON_COMMANDS_ENABLED=0
-```
+Multiple pollers require locally accessible FIFOs for commands; remote FIFO transport is not implemented. Reading remote pollers through SQL does not provide command access to them.
 
-Use the actual FIFO directory/group ID and poller ID. Once access is configured, toggle the last value and run `docker compose up -d`. Keeping it at `0` rejects commands before any FIFO access. No metadata mount, SQL write grants or NagVis redeploy is required. The container runs as UID/GID 65534 with the specified supplementary group.
+## Container deployment
 
-Multiple pollers require a locally accessible FIFO for each mapped poller. Remote FIFO transport is not implemented; reading remote pollers through SQL does not provide command access to them.
+Retained for the local supervision lab. Use `.env.example` and `ansible/deploy.yml` with Docker Compose. Certificates live in `.state/tls`; the image runs as UID/GID 65534. Optional overlays `compose.metadata.yml` and `compose.commands.yml` supply mounts; their settings are documented in `.env.example` and require Compose with `!override`/`!reset` support.
 
-## Native Python
+The lab uses `COMPOSE_FILE=compose.yml:compose.lab.yml` to join `supervision-local` without publishing a port. Only its root playbook passes `bridge_provision_lab_reader=true`; native deployment never runs that database helper.
 
-Python 3.11+ and PyMySQL:
+## Code and tests
 
-```bash
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-cp .env.example .env
-# Configure SQL credentials; quote values containing shell metacharacters.
-set -a
-. ./.env
-set +a
-.venv/bin/python files/bridge.py
-```
-
-Native mode listens on TCP 6557. Set `LIVESTATUS_TLS_CERT`, `LIVESTATUS_TLS_KEY`, `LIVESTATUS_TLS_CA` and `LIVESTATUS_TLS_SERVER_NAME` for TLS, or `LIVESTATUS_SOCKET` for a Unix socket. Native mode uses `CENTREON_ENGINE_CONFIG` for optional metadata and direct local paths in `CENTREON_COMMAND_PIPES`; Compose mount settings do not apply.
-
-## Code and verification
-
-| Path | Responsibility |
-|---|---|
-| `files/livestatus/` | Protocol, transports, waits and provider contract |
-| `files/providers/centreon/` | SQL, mappings, optional authorization/configuration and FIFO commands |
-| `files/bridge.py` | Wire the provider to the server |
-| `ansible/`, `compose*.yml`, `scripts/` | Bridge deployment and access setup |
-| `tests/` | Schema fixtures, SQL-only reads, optional features, deployment and stock PHP interoperability |
+`files/livestatus/` owns protocol/transports; `files/providers/centreon/` owns SQL, mappings and optional features. `files/bridge.py` wires them together. Deployment lives under `ansible/` and `scripts/`.
 
 ```bash
 sh tests/run.sh
-# Include tests against the actual stock PHP backend:
-docker build -f tests/Dockerfile.nagvis -t centreon-livestatus-nagvis-tests:1.10.6 .
+# Include stock NagVis PHP interoperability tests using the optional test image:
 BRIDGE_NAGVIS_TEST_IMAGE=centreon-livestatus-nagvis-tests:1.10.6 sh tests/run.sh
 ```
 
-Tests need Docker Compose and OpenSSL for deployment/TLS coverage. Compatibility is verified for the versions above, not every Livestatus extension or future NagVis release.
-
-For the existing supervision lab only, `compose.lab.yml` joins `supervision-local` without publishing a port. Its `.env` sets `COMPOSE_FILE=compose.yml:compose.lab.yml`. The root supervision playbook passes `bridge_provision_lab_reader=true` to provision the lab's dedicated reader; normal standalone deployment never runs that helper.
+Build that optional image with `tests/Dockerfile.nagvis`. Docker-specific tests are skipped when their tools/image are unavailable. Native tests exercise configurable listeners, TLS, health checks and certificate permissions. Compatibility is verified for the versions above, not every Livestatus extension or future NagVis release.

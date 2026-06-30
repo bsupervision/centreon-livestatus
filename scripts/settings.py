@@ -20,3 +20,9 @@ def read_env(path):
             value = value.split(' #', 1)[0].rstrip()
         values[key.strip()] = value
     return values
+
+
+if __name__ == '__main__':
+    import json
+    import sys
+    print(json.dumps(read_env(sys.argv[1])))
