@@ -72,8 +72,9 @@ def counts(row, hosts, services):
 
 
 class CentreonSnapshot:
-    def __init__(self, raw, schema, config, now=None):
-        self.raw, self.schema, self.config = raw, schema, config
+    def __init__(self, raw, schema, config=None, now=None, auth_enabled=False):
+        self.raw, self.schema, self.config = raw, schema, config or {}
+        self.auth_enabled = auth_enabled
         self.now = time.time() if now is None else now
         for table, required in REQUIRED.items():
             if not required <= set(schema[table]):
@@ -89,6 +90,9 @@ class CentreonSnapshot:
                                'int' if isinstance(value, int) else 'string'
                                for key, value in prototype.items()}
                         for table, prototype in self.prototypes.items()}
+        if config is None:
+            for table in ('contacts', 'contactgroups', 'commands', 'timeperiods'):
+                self.catalog.pop(table)
         self.catalog['columns'] = dict(table='string', name='string', type='string', description='string')
         self.tables['columns'] = [dict(table=table, name=key, type=kind,
                                       description=f'{table}.{key} (Centreon adapter)')

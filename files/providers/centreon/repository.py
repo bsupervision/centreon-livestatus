@@ -12,20 +12,24 @@ from .mapping import CentreonSnapshot
 STORAGE = ('hosts', 'services', 'instances', 'hostgroups', 'hosts_hostgroups',
            'servicegroups', 'services_servicegroups', 'hosts_hosts_parents',
            'hosts_hosts_dependencies', 'services_services_dependencies',
-           'customvariables', 'comments', 'downtimes', 'centreon_acl', 'resources', 'severities')
-CONFIG = ('hostgroup', 'servicegroup', 'acl_groups', 'acl_resources',
-          'acl_res_group_relations', 'acl_group_contacts_relations',
-          'acl_group_contactgroups_relations', 'contactgroup_contact_relation')
+           'customvariables', 'comments', 'downtimes', 'resources', 'severities')
+CONFIG = ('hostgroup', 'servicegroup')
+AUTH_STORAGE = ('centreon_acl',)
+AUTH_CONFIG = ('acl_groups', 'acl_group_contacts_relations',
+               'acl_group_contactgroups_relations', 'contactgroup_contact_relation')
+CONTACT_COLUMNS = ('contact_id', 'contact_name', 'contact_alias', 'contact_admin',
+                   'contact_oreon', 'contact_activate')
 HISTORY = ('logs',)
 
 
 class Repository:
     def __init__(self, host, user, password, port=3306, ttl=5,
-                 engine_dir='/etc/centreon-engine', storage='centreon_storage', config='centreon'):
+                 engine_dir='', storage='centreon_storage', config='centreon', auth_enabled=False):
         self.options = dict(host=host, user=user, password=password, port=port,
                             charset='utf8mb4', connect_timeout=5, read_timeout=15,
                             write_timeout=5, autocommit=False)
         self.ttl, self.engine_dir, self.storage, self.config = ttl, engine_dir, storage, config
+        self.auth_enabled = auth_enabled
         self.lock, self.cached, self.expires = threading.Lock(), None, 0
         self.command_generation = 0
         for name in (storage, config):
@@ -39,9 +43,10 @@ class Repository:
                    os.environ['CENTREON_DB_PASSWORD'],
                    port=int(os.getenv('CENTREON_DB_PORT', '3306')),
                    ttl=float(os.getenv('CENTREON_CACHE_TTL', '5')),
-                   engine_dir=os.getenv('CENTREON_ENGINE_CONFIG', '/etc/centreon-engine'),
+                   engine_dir=os.getenv('CENTREON_ENGINE_CONFIG', ''),
                    storage=os.getenv('CENTREON_STORAGE_DB', 'centreon_storage'),
-                   config=os.getenv('CENTREON_CONFIG_DB', 'centreon'))
+                   config=os.getenv('CENTREON_CONFIG_DB', 'centreon'),
+                   auth_enabled=os.getenv('CENTREON_AUTH_ENABLED', '0') == '1')
 
     def invalidate(self):
         with self.lock:
@@ -58,8 +63,11 @@ class Repository:
                     with connection.cursor() as cursor:
                         cursor.execute('SET TRANSACTION READ ONLY')
                         cursor.execute('START TRANSACTION WITH CONSISTENT SNAPSHOT')
-                        raw, schema = {}, {}
-                        for db, tables in ((self.storage, STORAGE), (self.config, CONFIG)):
+                        raw = {table: [] for table in AUTH_STORAGE + AUTH_CONFIG + ('users',)}
+                        schema = {}
+                        storage = STORAGE + (AUTH_STORAGE if self.auth_enabled else ())
+                        config = CONFIG + (AUTH_CONFIG if self.auth_enabled else ())
+                        for db, tables in ((self.storage, storage), (self.config, config)):
                             for table in tables:
                                 cursor.execute(f'SHOW COLUMNS FROM `{db}`.`{table}`')
                                 schema[table] = {col['Field']: col['Type'] for col in cursor.fetchall()}
@@ -73,15 +81,17 @@ class Repository:
                                     where += '(cancelled IS NULL OR cancelled=0) AND end_time>=UNIX_TIMESTAMP()'
                                 cursor.execute(f'SELECT * FROM `{db}`.`{table}`{where}')
                                 raw[table] = cursor.fetchall()
-                        cursor.execute(f'SELECT contact_id, contact_name, contact_alias, contact_admin, contact_oreon, '
-                                       f'contact_activate FROM `{self.config}`.`contact`')
-                        raw['users'] = cursor.fetchall()
+                        if self.auth_enabled:
+                            columns = ', '.join(CONTACT_COLUMNS)
+                            cursor.execute(f'SELECT {columns} FROM `{self.config}`.`contact`')
+                            raw['users'] = cursor.fetchall()
                         cursor.execute(f'SELECT MAX(log_id) AS latest_id FROM `{self.storage}`.`logs`')
                         raw['log_cursor'] = cursor.fetchone()['latest_id'] or 0
                     connection.rollback()
                 finally:
                     connection.close()
-                snapshot = CentreonSnapshot(raw, schema, objects(self.engine_dir))
+                config = objects(self.engine_dir) if self.engine_dir else None
+                snapshot = CentreonSnapshot(raw, schema, config, auth_enabled=self.auth_enabled)
             except Exception as error:
                 logging.warning('Database snapshot failed (%s)', type(error).__name__)
                 raise SourceError('Centreon database/config unavailable or incompatible') from error

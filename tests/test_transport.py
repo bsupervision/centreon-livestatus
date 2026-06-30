@@ -59,6 +59,21 @@ class SocketTests(unittest.TestCase):
                 self.assertEqual(sock.makefile('rb').read(16)[:3],b'503')
 
     @unittest.skipUnless(NAGVIS_IMAGE, 'Set BRIDGE_NAGVIS_TEST_IMAGE to run the stock PHP backend')
+    def test_stock_php_backend_with_sql_only_monitoring(self):
+        self.source.repository.config = None
+        self.source.repository.auth_enabled = False
+        directory = pathlib.Path(__file__).parent.resolve()
+        result = subprocess.run(['docker', 'run', '--rm', '--network', 'host',
+            '-e', f'LIVESTATUS_TEST_SOCKET=tcp:127.0.0.1:{self.server.server_address[1]}',
+            '-e', 'LIVESTATUS_TEST_SQL_ONLY=1', '-v', f'{directory}:/tests:ro',
+            '--entrypoint', 'php', NAGVIS_IMAGE, '/tests/stock-backend.php'],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('Stock NagVis features passed', result.stdout)
+        self.assertNotIn('Warning', result.stdout + result.stderr)
+        self.assertEqual(self.received, [])
+
+    @unittest.skipUnless(NAGVIS_IMAGE, 'Set BRIDGE_NAGVIS_TEST_IMAGE to run the stock PHP backend')
     def test_stock_php_backend_every_feature(self):
         directory = pathlib.Path(__file__).parent.resolve()
         result = subprocess.run(['docker','run','--rm','--network','host',

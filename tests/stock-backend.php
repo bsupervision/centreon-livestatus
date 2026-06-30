@@ -70,11 +70,13 @@ check($backend->getProgramStart() === 900, 'Real program start');
 check($backend->getGeomapHosts('infra')[0]['lat'] === '48.85', 'Geomap coordinates');
 check($backend->getDirectParentDependenciesNamesByHostName('lab') === ['router'], 'Parent dependencies');
 check($backend->getDirectChildDependenciesNamesByHostName('router') === ['lab'], 'Child dependencies');
-check($backend->getContactsWithGroups()['monitor'] === ['operators'], 'Contact groups');
-$restricted = true;
-check($backend->query('column', "GET services\nColumns: description\n") === ['ok'], 'AuthUser service restriction');
-$restricted = false;
-$backend->actionAcknowledge('service','lab;critical','Investigating',true,false,false,'admin');
+if (!getenv('LIVESTATUS_TEST_SQL_ONLY')) {
+    check($backend->getContactsWithGroups()['monitor'] === ['operators'], 'Contact groups');
+    $restricted = true;
+    check($backend->query('column', "GET services\nColumns: description\n") === ['ok'], 'AuthUser service restriction');
+    $restricted = false;
+    $backend->actionAcknowledge('service','lab;critical','Investigating',true,false,false,'admin');
+}
 // A subsequent query proves COMMAND's single-newline framing preserves the connection.
 check($backend->getProgramStart() === 900, 'Query after external command');
 echo "Stock NagVis features passed\n";

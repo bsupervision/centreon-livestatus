@@ -1,10 +1,14 @@
 """Centreon web ACLs and effective monitoring-contact authorization."""
 import copy
 
+from livestatus.errors import QueryError
+
 
 def view(snapshot, user=None):
     if user is None:
         return snapshot.tables
+    if not snapshot.auth_enabled:
+        raise QueryError('AuthUser requires CENTREON_AUTH_ENABLED=1', 403)
     matched = [row for row in snapshot.raw['users'] if user == row['contact_alias']]
     if not matched:
         matched = [row for row in snapshot.raw['users'] if user == row['contact_name']]

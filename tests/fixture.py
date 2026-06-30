@@ -5,7 +5,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'files'))
-from providers.centreon.repository import CONFIG, STORAGE
+from providers.centreon.repository import CONFIG, STORAGE, AUTH_CONFIG, AUTH_STORAGE
 from providers.centreon.mapping import CentreonSnapshot
 from providers.centreon import CentreonProvider
 
@@ -13,7 +13,7 @@ SCHEMA = json.loads((pathlib.Path(__file__).parent / 'fixtures/schema-24.10.json
 
 
 def sample():
-    raw = {table: [] for table in STORAGE + CONFIG}
+    raw = {table: [] for table in STORAGE + CONFIG + AUTH_STORAGE + AUTH_CONFIG}
     raw['users'] = [{'contact_id': 1, 'contact_name': 'Administrator', 'contact_alias': 'admin',
                      'contact_admin': 1, 'contact_activate': '1'},
                     {'contact_id': 2, 'contact_name': 'Operator', 'contact_alias': 'operator',
@@ -65,11 +65,13 @@ def sample():
 class FixtureRepository:
     def __init__(self):
         self.raw, self.schema, self.config = sample()
+        self.auth_enabled = True
         self.invalidations = 0
         self.command_generation = 0
 
     def snapshot(self):
-        return CentreonSnapshot(self.raw, self.schema, self.config, now=1000)
+        return CentreonSnapshot(self.raw, self.schema, self.config, now=1000,
+                                auth_enabled=self.auth_enabled)
 
     def invalidate(self):
         self.invalidations += 1
