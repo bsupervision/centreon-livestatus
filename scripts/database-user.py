@@ -4,12 +4,14 @@ import pathlib
 import subprocess
 import sys
 
+from settings import read_env
+
 root = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / 'files'))
-from providers.centreon.repository import CONFIG, STORAGE, HISTORY
+from providers.centreon.repository import (CONFIG, STORAGE, HISTORY, AUTH_CONFIG,
+                                          AUTH_STORAGE, CONTACT_COLUMNS)
 
-values = dict(line.split('=', 1) for line in (root / '.env').read_text().splitlines()
-              if line and not line.startswith('#'))
+values = read_env(root / '.env')
 user, password = values['CENTREON_DB_USER'], values['CENTREON_DB_PASSWORD']
 if not user.replace('_', '').isalnum():
     raise SystemExit('Invalid bridge database user')
@@ -25,9 +27,14 @@ def sql(statement):
 account = quote(user) + "@'%'"
 grantor = quote("'" + user + "'@'%'")
 current = sql(f'SELECT plugin,authentication_string FROM mysql.user WHERE user={quote(user)} AND host="%";')
-tables = {(db, table, 'SELECT') for db, names in [('centreon_storage', STORAGE + HISTORY), ('centreon', CONFIG)] for table in names}
-columns = {('centreon', 'contact', col, 'SELECT') for col in
-           ['contact_id', 'contact_name', 'contact_alias', 'contact_admin', 'contact_activate', 'contact_oreon']}
+auth = values.get('CENTREON_AUTH_ENABLED', '0') == '1'
+storage, config = values.get('CENTREON_STORAGE_DB', 'centreon_storage'), values.get('CENTREON_CONFIG_DB', 'centreon')
+if any(not name.replace('_', '').isalnum() for name in (storage, config)):
+    raise SystemExit('Invalid database name')
+tables = {(db, table, 'SELECT') for db, names in
+          [(storage, STORAGE + HISTORY + (AUTH_STORAGE if auth else ())),
+           (config, CONFIG + (AUTH_CONFIG if auth else ()))] for table in names}
+columns = {(config, 'contact', col, 'SELECT') for col in CONTACT_COLUMNS} if auth else set()
 actual_tables = {tuple(line.split('\t')) for line in sql(f'SELECT TABLE_SCHEMA,TABLE_NAME,PRIVILEGE_TYPE FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE={grantor};')}
 actual_columns = {tuple(line.split('\t')) for line in sql(f'SELECT TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME,PRIVILEGE_TYPE FROM information_schema.COLUMN_PRIVILEGES WHERE GRANTEE={grantor};')}
 broad = sql(f'SELECT PRIVILEGE_TYPE FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE={grantor};')
@@ -40,7 +47,8 @@ else:
                   f'ALTER USER {account} IDENTIFIED BY {quote(password)};',
                   f'REVOKE ALL PRIVILEGES, GRANT OPTION FROM {account};']
     statements += [f'GRANT SELECT ON `{db}`.`{table}` TO {account};' for db, table, _ in sorted(tables)]
-    names = ','.join('`' + row[2] + '`' for row in sorted(columns))
-    statements.append(f'GRANT SELECT ({names}) ON centreon.contact TO {account};')
+    if columns:
+        names = ','.join('`' + row[2] + '`' for row in sorted(columns))
+        statements.append(f'GRANT SELECT ({names}) ON `{config}`.contact TO {account};')
     sql('\n'.join(statements))
     print('Database user updated')

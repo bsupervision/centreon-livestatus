@@ -1,10 +1,24 @@
 """Preserve a local CA; renew the bridge certificate when fewer than 30 days remain."""
 import os
+import ipaddress
 import pathlib
+import re
 import subprocess
 import tempfile
 
-directory = pathlib.Path(__file__).resolve().parents[1] / '.state/tls'
+from settings import read_env
+
+root = pathlib.Path(__file__).resolve().parents[1]
+values = read_env(root / '.env') if (root / '.env').exists() else {}
+hostname = values.get('LIVESTATUS_TLS_SERVER_NAME', 'centreon-livestatus')
+try:
+    ipaddress.ip_address(hostname)
+    identity, verify_option = 'IP:' + hostname, '-verify_ip'
+except ValueError:
+    if not re.fullmatch(r'[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?', hostname):
+        raise SystemExit('Invalid LIVESTATUS_TLS_SERVER_NAME')
+    identity, verify_option = 'DNS:' + hostname, '-verify_hostname'
+directory = root / '.state/tls'
 directory.mkdir(parents=True, exist_ok=True)
 os.chmod(directory, 0o700)
 
@@ -21,7 +35,7 @@ if not ca_valid:
     if ca.exists():
         os.chmod(ca, 0o644)
     openssl('req', '-x509', '-newkey', 'rsa:3072', '-nodes', '-sha256', '-days', '3650',
-            '-subj', '/CN=Supervision local bridge CA', '-keyout', ca_key, '-out', ca,
+            '-subj', '/CN=Centreon Livestatus CA', '-keyout', ca_key, '-out', ca,
             '-addext', 'basicConstraints=critical,CA:TRUE',
             '-addext', 'keyUsage=critical,keyCertSign,cRLSign')
     changed = True
@@ -30,7 +44,7 @@ valid = certificate.exists() and key.exists() and subprocess.run(
     capture_output=True).returncode == 0
 if valid:
     valid = subprocess.run(['openssl', 'verify', '-CAfile', str(ca), '-purpose', 'sslserver',
-                            '-verify_hostname', 'centreon-livestatus', str(certificate)],
+                            verify_option, hostname, str(certificate)],
                            capture_output=True).returncode == 0
 if changed or not valid:
     for target in (certificate, key):
@@ -39,9 +53,9 @@ if changed or not valid:
     with tempfile.TemporaryDirectory(dir=directory) as scratch:
         csr, extensions = pathlib.Path(scratch)/'server.csr', pathlib.Path(scratch)/'extensions'
         extensions.write_text('basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n'
-                              'extendedKeyUsage=serverAuth\nsubjectAltName=DNS:centreon-livestatus,DNS:localhost,IP:127.0.0.1\n')
+                              'extendedKeyUsage=serverAuth\nsubjectAltName=DNS:centreon-livestatus,DNS:localhost,IP:127.0.0.1,' + identity + '\n')
         openssl('req', '-new', '-newkey', 'rsa:3072', '-nodes', '-sha256',
-                '-subj', '/CN=centreon-livestatus', '-keyout', key, '-out', csr)
+                '-subj', '/CN=' + hostname, '-keyout', key, '-out', csr)
         openssl('x509', '-req', '-in', csr, '-CA', ca, '-CAkey', ca_key, '-CAcreateserial',
                 '-days', '825', '-sha256', '-extfile', extensions, '-out', certificate)
     changed = True

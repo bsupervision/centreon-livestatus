@@ -1,55 +1,38 @@
-name: supervision-centreon-livestatus
+name: centreon-livestatus
 services:
   centreon-livestatus:
     build: .
     image: supervision/centreon-livestatus:local
-    container_name: supervision-centreon-livestatus
+    container_name: ${BRIDGE_CONTAINER_NAME:-centreon-livestatus}
     restart: unless-stopped
     init: true
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    group_add: ["${CENTREON_ENGINE_GID:-996}"]
     environment:
-      CENTREON_DB_HOST: ${CENTREON_DB_HOST:-centreon}
+      CENTREON_DB_HOST: ${CENTREON_DB_HOST:?Set CENTREON_DB_HOST in .env}
       CENTREON_DB_PORT: ${CENTREON_DB_PORT:-3306}
       CENTREON_DB_USER: ${CENTREON_DB_USER:-nagvis_bridge}
       CENTREON_DB_PASSWORD: ${CENTREON_DB_PASSWORD:?Set CENTREON_DB_PASSWORD in .env}
       CENTREON_STORAGE_DB: ${CENTREON_STORAGE_DB:-centreon_storage}
       CENTREON_CONFIG_DB: ${CENTREON_CONFIG_DB:-centreon}
-      CENTREON_ENGINE_CONFIG: /etc/centreon-engine
+      CENTREON_AUTH_ENABLED: ${CENTREON_AUTH_ENABLED:-0}
       CENTREON_CACHE_TTL: ${CENTREON_CACHE_TTL:-5}
       CENTREON_HISTORY_MAX_ROWS: ${CENTREON_HISTORY_MAX_ROWS:-200000}
       CENTREON_COMMANDS_ENABLED: ${CENTREON_COMMANDS_ENABLED:-0}
-      CENTREON_COMMAND_PIPES: ${CENTREON_COMMAND_PIPES}
+      CENTREON_COMMAND_PIPES: ${CENTREON_COMMAND_PIPES:-{}}
       LIVESTATUS_TLS_CERT: /run/tls/server.crt
       LIVESTATUS_TLS_KEY: /run/tls/server.key
       LIVESTATUS_TLS_CA: /run/tls/ca.crt
-      LIVESTATUS_TLS_SERVER_NAME: centreon-livestatus
+      LIVESTATUS_TLS_SERVER_NAME: ${LIVESTATUS_TLS_SERVER_NAME:-centreon-livestatus}
     volumes:
-      - engine-config:/etc/centreon-engine:ro
       - ./.state/tls/server.crt:/run/tls/server.crt:ro
       - ./.state/tls/server.key:/run/tls/server.key:ro
       - ./.state/tls/ca.crt:/run/tls/ca.crt:ro
-      - type: volume
-        source: engine-data
-        target: /run/centreon-engine
-        volume:
-          subpath: rw
-    networks: [supervision]
+    ports:
+      - "${LIVESTATUS_BIND_ADDRESS:-127.0.0.1}:${LIVESTATUS_PORT:-6557}:6557"
     healthcheck:
       test: ["CMD", "python3", "/app/bridge.py", "--healthcheck"]
       interval: 15s
       timeout: 30s
       retries: 5
-networks:
-  supervision:
-    external: true
-    name: ${CENTREON_NETWORK:-supervision-local}
-volumes:
-  engine-config:
-    external: true
-    name: ${CENTREON_ENGINE_VOLUME:-supervision-centreon_engine}
-  engine-data:
-    external: true
-    name: ${CENTREON_ENGINE_DATA_VOLUME:-supervision-centreon_engine-data}

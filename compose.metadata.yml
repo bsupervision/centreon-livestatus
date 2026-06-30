@@ -1,0 +1,12 @@
+services:
+  centreon-livestatus:
+    group_add: !override ["${CENTREON_ENGINE_GID:-65534}"]
+    environment:
+      CENTREON_ENGINE_CONFIG: /etc/centreon-engine
+    volumes:
+      - type: bind
+        source: ${CENTREON_ENGINE_DIRECTORY:?Set the generated Engine configuration directory}
+        target: /etc/centreon-engine
+        read_only: true
+        bind:
+          create_host_path: false

@@ -1,0 +1,9 @@
+services:
+  centreon-livestatus:
+    group_add: !override ["${CENTREON_ENGINE_GID:?Set the Engine FIFO group ID}"]
+    volumes:
+      - type: bind
+        source: ${CENTREON_COMMAND_DIRECTORY:?Set the local Engine FIFO directory}
+        target: /run/centreon-engine
+        bind:
+          create_host_path: false

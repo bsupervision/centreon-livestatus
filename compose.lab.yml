@@ -1,0 +1,8 @@
+# Local supervision lab only. Standalone deployments use compose.yml.
+services:
+  centreon-livestatus:
+    ports: !reset []
+networks:
+  default:
+    external: true
+    name: ${CENTREON_NETWORK:-supervision-local}

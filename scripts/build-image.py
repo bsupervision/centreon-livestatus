@@ -7,9 +7,9 @@ import subprocess
 import sys
 
 project = pathlib.Path(sys.argv[1]).resolve()
-compose = ['docker', 'compose', '--project-directory', str(project), '-f', str(project / 'compose.yml')]
+compose = ['docker', 'compose', '--project-directory', str(project)]
 # Capture configuration privately: it can contain expanded environment secrets.
-config = json.loads(subprocess.check_output(compose + ['config', '--format', 'json']))
+config = json.loads(subprocess.check_output(compose + ['config', '--format', 'json'], cwd=project))
 def image_id(image):
     result = subprocess.run(['docker', 'image', 'inspect', image, '--format', '{{.Id}}'],
                             capture_output=True, text=True)
@@ -33,7 +33,7 @@ for name, service in config['services'].items():
     old = previous.get(name, previous if 'sources' in previous else {})
     current = image_id(image)
     if old.get('sources') != fingerprint or not current or old.get('image') != current:
-        subprocess.run(compose + ['build', name], check=True)
+        subprocess.run(compose + ['build', name], check=True, cwd=project)
         current, built = image_id(image), True
     records[name] = {'sources': fingerprint, 'image': current}
 state.mkdir(mode=0o700, exist_ok=True)
