@@ -1,0 +1,8 @@
+FROM debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-pymysql ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY files/ /app/
+USER 65534:65534
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ENTRYPOINT ["python3", "/app/bridge.py"]

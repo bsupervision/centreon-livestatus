@@ -1,0 +1,9 @@
+__pycache__
+**/__pycache__
+tests
+.git
+.venv
+.env
+.env.*
+.state
+README.md
