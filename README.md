@@ -38,13 +38,25 @@ CENTREON_COMMAND_PIPES='{"1":"/run/centreon-engine/centengine.cmd"}'
 
 The SQL account needs SELECT on the tables listed in `repository.py` and only the six contact columns selected there. Mount generated Engine config read-only. Enable commands with `CENTREON_COMMANDS_ENABLED=1` and grant the process access to each poller's FIFO.
 
-Container build:
+## Container deployment
+
+Requires Docker Compose with volume-subpath support, Ansible and OpenSSL.
+
+Configure `.env` with the SQL reader credentials, Engine GID, Docker network and Engine volume names. Compose expects an existing Centreon installation; the default names match the supervision lab. Native installations can use the Python command above or replace the volume mounts with host bind mounts.
 
 ```bash
-docker build -t centreon-livestatus:local .
+ansible-playbook -i localhost, ansible/deploy.yml
 ```
 
-The container runs as UID/GID 65534. Pass the environment, join the Centreon network, and mount the configured Engine/TLS paths. Its health check is `python3 /app/bridge.py --healthcheck`. The supervision lab's Ansible deployment supplies these settings through Compose.
+This playbook manages only the bridge: image, TLS certificates, container and health check. SQL access must already be provisioned. The optional `bridge_provision_lab_reader=true` helper provisions the reader inside the lab's Centreon container.
+
+The container runs as UID/GID 65534. Generated configuration is read-only; FIFO routing and access stay configured. To enable acknowledgments and downtime, set `CENTREON_COMMANDS_ENABLED=1` in this repository's `.env`, then run:
+
+```bash
+docker compose up -d centreon-livestatus
+```
+
+NagVis only needs its standard `mklivestatus` backend pointing at `tcp-tls:centreon-livestatus:6557` and a copy of `.state/tls/ca.crt`. Its configuration and lifecycle are outside this playbook. Server certificate renewal preserves the CA; a CA rotation requires updating the NagVis trust file.
 
 ## Test
 

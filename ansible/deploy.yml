@@ -1,0 +1,68 @@
+---
+- name: Deploy Centreon Livestatus bridge
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    project_dir: "{{ playbook_dir }}/.."
+  tasks:
+    - name: Generate or preserve bridge credentials
+      ansible.builtin.command:
+        argv: [python3, "{{ project_dir }}/scripts/credentials.py"]
+      register: credentials
+      changed_when: "'Credentials updated' in credentials.stdout"
+      no_log: true
+    - name: Provision the lab SQL reader when requested
+      ansible.builtin.command:
+        argv: [python3, "{{ project_dir }}/scripts/database-user.py"]
+      when: bridge_provision_lab_reader | default(false) | bool
+      register: database_user
+      changed_when: "'Database user updated' in database_user.stdout"
+      no_log: true
+    - name: Build the bridge when sources change
+      ansible.builtin.command:
+        argv: [python3, "{{ project_dir }}/scripts/build-image.py", "{{ project_dir }}"]
+      register: image_result
+      changed_when: "'Image built' in image_result.stdout"
+    - name: Provision or renew the bridge TLS certificate
+      ansible.builtin.command:
+        argv: [python3, "{{ project_dir }}/scripts/certificates.py"]
+      register: certificates
+      changed_when: "'Certificates updated' in certificates.stdout"
+    - name: Inspect the existing bridge Compose project
+      ansible.builtin.command:
+        argv:
+          - docker
+          - inspect
+          - supervision-centreon-livestatus
+          - --format
+          - !unsafe '{{ index .Config.Labels "com.docker.compose.project" }}'
+      register: previous_project
+      changed_when: false
+      failed_when: previous_project.rc not in [0, 1]
+    - name: Check container ownership before migration
+      ansible.builtin.assert:
+        that:
+          - previous_project.rc == 1 or previous_project.stdout in ['supervision-nagvis', 'supervision-centreon-livestatus']
+        fail_msg: The existing bridge container belongs to another project.
+    - name: Replace the bridge from the previous lab project
+      ansible.builtin.command:
+        argv: [docker, rm, -f, supervision-centreon-livestatus]
+      when: previous_project.rc == 0 and previous_project.stdout == 'supervision-nagvis'
+    - name: Launch the bridge
+      ansible.builtin.command:
+        argv: [docker, compose, --project-directory, "{{ project_dir }}", -f, "{{ project_dir }}/compose.yml", up, -d]
+      register: compose_result
+      changed_when: "'Started' in compose_result.stderr or 'Recreated' in compose_result.stderr or 'Created' in compose_result.stderr"
+    - name: Reload the bridge after certificate renewal
+      ansible.builtin.command:
+        argv: [docker, compose, --project-directory, "{{ project_dir }}", -f, "{{ project_dir }}/compose.yml", restart, centreon-livestatus]
+      when: certificates.changed
+    - name: Verify live Engine status through the TLS socket
+      ansible.builtin.command:
+        argv: [docker, exec, supervision-centreon-livestatus, python3, /app/bridge.py, --healthcheck]
+      register: bridge_health
+      until: bridge_health.rc == 0
+      retries: 20
+      delay: 3
+      changed_when: false

@@ -7,3 +7,5 @@ tests
 .env.*
 .state
 README.md
+ansible
+scripts
